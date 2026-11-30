@@ -88,3 +88,14 @@ test("summarize: no questions at all is the empty state, with zeroed numbers and
   assert.deepStrictEqual(s.topics, []);
   assert.deepStrictEqual(s.recent, []);
 });
+
+test("summarize: an unanswered question stays waiting after a later question in the same chat is answered", () => {
+  const rows = [
+    row("2026-11-09", { convo: "c9", sop: null, kind: "none", matched_by: "none" }), // no SOP
+    row("2026-11-09", { convo: "c9", sop: "HH-13", kind: "answer" }), // next question, same chat, answered
+    row("2026-11-09", { convo: "c9", sop: null, kind: "ask" }), row("2026-11-09", { convo: "c9", sop: "KY-01", kind: "answer" }), // asked back, then answered
+  ];
+  assert.strictEqual(d.summarize(rows, { range: 7, today: "2026-11-09" }).kpi.waiting, 1);
+  const dismissedFirst = rows.map((r, i) => (i === 0 ? { ...r, dismissed: true } : r));
+  assert.strictEqual(d.summarize(dismissedFirst, { range: 7, today: "2026-11-09" }).kpi.waiting, 0);
+});

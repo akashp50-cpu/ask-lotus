@@ -678,10 +678,11 @@ app.post(
   auth("Manager"),
   hotel,
   wrap(async (req, res) => {
-    await q(
-      "UPDATE questions SET dismissed=TRUE WHERE hotel_id=$2 AND (id=$1 OR (convo_id IS NOT NULL AND convo_id=(SELECT convo_id FROM questions WHERE id=$1 AND hotel_id=$2)))",
-      [req.params.id, req.hotel]
-    );
+    // Dismisses one question: the rows the app sends (one question inside a chat), never the rest of the chat.
+    const ids = [...new Set([req.params.id, ...(Array.isArray(req.body && req.body.ids) ? req.body.ids : [])].map(Number))]
+      .filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
+    if (!ids.length) return bad(res, 400, "Nothing to dismiss");
+    await q("UPDATE questions SET dismissed=TRUE WHERE hotel_id=$2 AND id = ANY($1::int[])", [ids, req.hotel]);
     res.json({ ok: true });
   })
 );

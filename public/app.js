@@ -494,24 +494,40 @@ function groupLog(rows) {
     if (!g) { g = { key: k, uid: l.uid, user_name: l.user_name, rows: [] }; m.set(k, g); out.push(g); }
     g.rows.push(l);
   }
-  for (const g of out) {
-    g.rows.sort((a, b) => a.id - b.id);
-    const last = g.rows[g.rows.length - 1], ans = [...g.rows].reverse().find((r) => r.sop);
-    g.sop = ans ? ans.sop : null; g.when = last.when; g.id = last.id;
-    g.fb = g.rows.some((r) => r.fb === "n") ? "n" : (ans && ans.fb) || null;
-    g.dismissed = g.rows.every((r) => r.dismissed);
-    const er = g.rows.filter((r) => r.esc_level);
-    g.escLevel = er.some((r) => r.esc_level === "urgent") ? "urgent" : er.length ? "chat" : null;
-    g.escChat = er.length ? er[er.length - 1].esc_chat : null;
-    g.open = !g.sop && last.kind === "ask"; // still waiting on the staff member's answer: not a gap
-    g.q = g.rows.map((r) => r.q).join(". ");
-    g.thread = !!l0(g).convo && g.rows.some((r) => r.thread);
+  for (const g of out) { g.rows.sort((a, b) => a.id - b.id); sumGroup(g); }
+  return out;
+}
+function sumGroup(g) {
+  const last = g.rows[g.rows.length - 1], ans = [...g.rows].reverse().find((r) => r.sop);
+  g.sop = ans ? ans.sop : null; g.when = last.when; g.id = last.id;
+  g.fb = g.rows.some((r) => r.fb === "n") ? "n" : (ans && ans.fb) || null;
+  g.dismissed = g.rows.every((r) => r.dismissed);
+  const er = g.rows.filter((r) => r.esc_level);
+  g.escLevel = er.some((r) => r.esc_level === "urgent") ? "urgent" : er.length ? "chat" : null;
+  g.escChat = er.length ? er[er.length - 1].esc_chat : null;
+  g.open = !g.sop && last.kind === "ask"; // still waiting on the staff member's answer: not a gap
+  g.q = g.rows.map((r) => r.q).join(". ");
+  g.thread = !!l0(g).convo && g.rows.some((r) => r.thread);
+  return g;
+}
+// One chat can hold several separate questions. A question runs until Ask Lotus gives a final reply (anything but a
+// clarifying "ask"), so a later answered question in the same chat never hides an earlier unanswered one.
+function splitTopics(convos) {
+  const out = [];
+  for (const g of convos) {
+    let cur = [];
+    const push = () => { if (cur.length) out.push(sumGroup({ key: g.key + ":" + cur[0].id, uid: g.uid, user_name: g.user_name, rows: cur, chatTurns: g.rows.length })); cur = []; };
+    for (const r of g.rows) { cur.push(r); if (r.kind !== "ask") push(); }
+    push();
   }
   return out;
 }
-const setLog = (rows) => { STATE.log = rows; STATE.convos = groupLog(rows); };
-const markDismissed = (id) => { const l = STATE.log.find((x) => x.id == id); if (l) STATE.log.forEach((x) => { if (x.id == id || (l.convo && x.convo === l.convo)) x.dismissed = true; }); setLog(STATE.log); };
-const gaps = () => STATE.convos.filter((g) => ((!g.sop && !g.open) || g.fb === "n") && !g.dismissed);
+const setLog = (rows) => { STATE.log = rows; STATE.convos = groupLog(rows); STATE.topics = splitTopics(STATE.convos); };
+const topicOf = (id) => STATE.topics.find((t) => t.rows.some((r) => r.id == id));
+const markDismissed = (ids) => { const set = new Set(ids.map(String)); STATE.log.forEach((x) => { if (set.has(String(x.id))) x.dismissed = true; }); setLog(STATE.log); };
+// Dismisses one question (its rows only), not the whole chat.
+const dismissTopic = async (id) => { const t = topicOf(id), ids = t ? t.rows.map((r) => r.id) : [Number(id)]; await api(`/api/activity/${id}/dismiss`, { body: { ids } }); markDismissed(ids); };
+const gaps = () => STATE.topics.filter((g) => ((!g.sop && !g.open) || g.fb === "n") && !g.dismissed);
 const weekLog = () => STATE.convos.filter((g) => !g.open && Date.now() - new Date(g.when) < 7 * 864e5);
 
 // The sidebar / phone tab bar (dash.js) replaces the old pill tabs.
@@ -611,11 +627,11 @@ $("libAll").onclick = () => {
 function renderGaps() {
   const g = gaps();
   $("gapList").innerHTML = g.length ? g.map((l) => `<div class="cell" style="flex-wrap:wrap">
-    <span class="body" style="min-width:180px"><span class="t wrap">${esc(l.q)}</span><span class="m">${esc(l.user_name || "Removed user")} · ${l.sop ? "Marked not helpful on " + esc(l.sop) : "No SOP matched"}${l.rows.length > 1 ? ` · ${l.rows.length}-message chat` : ""} · ${fmtDT(l.when)}</span></span>
+    <span class="body" style="min-width:180px"><span class="t wrap">${esc(l.q)}</span><span class="m">${esc(l.user_name || "Removed user")} · ${l.sop ? "Marked not helpful on " + esc(l.sop) : "No SOP matched"}${l.chatTurns > 1 ? ` · from a ${l.chatTurns}-message chat` : ""} · ${fmtDT(l.when)}</span></span>
     <span class="acts"><button type="button" class="pillbtn press" data-dismiss="${l.id}">Dismiss</button><button type="button" class="pillbtn tint press" data-make="${l.id}">Write SOP</button></span></div>`).join("") : `<div class="empty">Every question has an answer right now.</div>`;
-  $("gapList").querySelectorAll("[data-make]").forEach((b) => (b.onclick = () => { const l = STATE.convos.find((x) => x.id == b.dataset.make); l.sop && l.fb === "n" && sop(l.sop) ? openSop(l.sop, null, l.id) : openSop(null, l.q, l.id); }));
+  $("gapList").querySelectorAll("[data-make]").forEach((b) => (b.onclick = () => { const l = STATE.topics.find((x) => x.id == b.dataset.make); l.sop && l.fb === "n" && sop(l.sop) ? openSop(l.sop, null, l.id) : openSop(null, l.q, l.id); }));
   $("gapList").querySelectorAll("[data-dismiss]").forEach((b) => (b.onclick = async () => {
-    try { await api(`/api/activity/${b.dataset.dismiss}/dismiss`, { body: {} }); markDismissed(b.dataset.dismiss); renderAdmin(); } catch (e) { fail(e); }
+    try { await dismissTopic(b.dataset.dismiss); renderAdmin(); } catch (e) { fail(e); }
   }));
 }
 
@@ -912,7 +928,7 @@ $("editor").addEventListener("submit", async (e) => {
     const out = editing ? await api(`/api/sops/${encodeURIComponent(editing.id)}`, { method: "PUT", body: d }) : await api("/api/sops", { body: d });
     if (editing) Object.assign(editing, out); else STATE.sops.push(out);
     STATE.sops.sort((a, b) => a.id.localeCompare(b.id));
-    if (fromLog) { try { await api(`/api/activity/${fromLog}/dismiss`, { body: {} }); markDismissed(fromLog); } catch {} }
+    if (fromLog) { try { await dismissTopic(fromLog); } catch {} }
     toast(out.status === "live" ? `Published ${out.id} v${out.ver}${out.suggested ? ` · suggested to ${out.suggested} other hotel${out.suggested === 1 ? "" : "s"}` : ""}` : `Saved ${out.id} as a draft`); hideSheet(); portfolioStale(); renderAdmin(); studioSaved(out);
   } catch (x) { fail(x); }
   saving = false;
