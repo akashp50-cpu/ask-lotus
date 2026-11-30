@@ -113,3 +113,16 @@ test("every user at the hotel gets the accent from /api/me and /api/bootstrap", 
   const boot = await call("tapi_fd", "GET", `/api/bootstrap?hotel=${HID}`);
   assert.strictEqual(boot.body.info.accent, "#4E7A1F");
 });
+
+test("POST /api/activity/:id/dismiss clears one question in a chat, not the rest of the chat", { skip }, async () => {
+  const uid = (await pool.query("SELECT id FROM users WHERE username='tapi_fd'")).rows[0].id;
+  const ins = async (sop, kind) => (await pool.query(
+    `INSERT INTO questions (hotel_id, user_id, question, sop_id, matched_by, convo_id, kind, asked_at) VALUES ($1,$2,'q',$3,'keyword','tapi-c1',$4, now() - interval '200 days') RETURNING id`,
+    [HID, uid, sop, kind])).rows[0].id;
+  const a = await ins(null, "none"), b = await ins("TT-01", "answer"), c = await ins(null, "none");
+  assert.strictEqual((await call("tapi_mgr", "POST", `/api/activity/${a}/dismiss?hotel=${HID}`, { ids: [a] })).status, 200);
+  const rows = (await pool.query("SELECT id, dismissed FROM questions WHERE convo_id='tapi-c1' ORDER BY id")).rows;
+  assert.deepStrictEqual(rows.map((r) => [r.id, r.dismissed]), [[a, true], [b, false], [c, false]]);
+  assert.strictEqual((await call("tapi_fd", "POST", `/api/activity/${c}/dismiss?hotel=${HID}`, { ids: [c] })).status, 403);
+  await pool.query("DELETE FROM questions WHERE convo_id='tapi-c1'");
+});

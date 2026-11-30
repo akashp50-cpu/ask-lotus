@@ -20,29 +20,40 @@ const addDays = (ymd, n) => {
 const lastDays = (today, n) => Array.from({ length: n }, (_, i) => addDays(today, i - n + 1));
 
 // Groups question rows (newest or oldest first, any order) into conversations, like groupLog() in app.js.
-function groupRows(rows) {
+function groupRows(rows, { split = false } = {}) {
   const m = new Map();
   for (const r of [...rows].sort((a, b) => a.id - b.id)) {
     const k = r.convo || "r" + r.id;
     if (!m.has(k)) m.set(k, { key: k, rows: [] });
     m.get(k).rows.push(r);
   }
-  return [...m.values()].map((g) => {
-    const last = g.rows[g.rows.length - 1], ans = [...g.rows].reverse().find((r) => r.sop);
-    const esc = g.rows.filter((r) => r.esc_level);
-    return {
-      key: g.key, id: last.id, uid: last.uid, user_name: last.user_name, day: last.day, when: last.when,
-      q: g.rows[0].q, turns: g.rows.length,
-      sop: ans ? ans.sop : null,
-      by: ans ? ans.matched_by : null,
-      fb: g.rows.some((r) => r.fb === "n") ? "n" : (ans && ans.fb) || null,
-      dismissed: g.rows.every((r) => r.dismissed),
-      escLevel: esc.some((r) => r.esc_level === "urgent") ? "urgent" : esc.length ? "chat" : null,
-      escChat: esc.length ? esc[esc.length - 1].esc_chat : null,
-      asked: g.rows.some((r) => r.kind === "ask"),
-      open: !ans && last.kind === "ask", // still waiting on the staff member's reply: not a gap yet
-    };
-  });
+  const groups = split ? [...m.values()].flatMap(splitGroup) : [...m.values()];
+  return groups.map(sumGroup);
+}
+// One chat can hold several separate questions; each runs until Ask Lotus gives a final reply (anything but a
+// clarifying "ask"). Same as splitTopics() in app.js, which the Unanswered tab uses.
+function splitGroup(g) {
+  const out = [];
+  let cur = [];
+  for (const r of g.rows) { cur.push(r); if (r.kind !== "ask") { out.push({ key: g.key + ":" + cur[0].id, rows: cur }); cur = []; } }
+  if (cur.length) out.push({ key: g.key + ":" + cur[0].id, rows: cur });
+  return out;
+}
+function sumGroup(g) {
+  const last = g.rows[g.rows.length - 1], ans = [...g.rows].reverse().find((r) => r.sop);
+  const esc = g.rows.filter((r) => r.esc_level);
+  return {
+    key: g.key, id: last.id, uid: last.uid, user_name: last.user_name, day: last.day, when: last.when,
+    q: g.rows[0].q, turns: g.rows.length,
+    sop: ans ? ans.sop : null,
+    by: ans ? ans.matched_by : null,
+    fb: g.rows.some((r) => r.fb === "n") ? "n" : (ans && ans.fb) || null,
+    dismissed: g.rows.every((r) => r.dismissed),
+    escLevel: esc.some((r) => r.esc_level === "urgent") ? "urgent" : esc.length ? "chat" : null,
+    escChat: esc.length ? esc[esc.length - 1].esc_chat : null,
+    asked: g.rows.some((r) => r.kind === "ask"),
+    open: !ans && last.kind === "ask", // still waiting on the staff member's reply: not a gap yet
+  };
 }
 // Answered = an SOP matched and nobody marked it not helpful.
 const isAnswered = (g) => !!g.sop && g.fb !== "n";
@@ -78,7 +89,7 @@ function summarize(rows, { range = 7, today, titles = {} }) {
       questions: total,
       answered,
       answeredPct: total ? Math.round((answered / total) * 100) : 0,
-      waiting: all.filter(isGap).length, // all 90 days loaded, like the Unanswered tab
+      waiting: groupRows(rows, { split: true }).filter(isGap).length, // all 90 days, one per question, like the Unanswered tab
       sentChat: inRange.filter((g) => g.escLevel === "chat").length,
       sentUrgent: inRange.filter((g) => g.escLevel === "urgent").length,
     },
